@@ -81,7 +81,91 @@
       importHistory(q, p[2] || "", p[3] || "", p[4] === "force");
     } else if (op === "match") {
       matchInfo(q, p[2] || "", p[3] || "", p[4] || "");
+    } else if (op === "prefetch") {
+      prefetch(q, p[2] || "", p[3] || "", p[4] || "");
+    } else if (op === "aggregate") {
+      say("aggregate:" + q + ":" + JSON.stringify(aggregate()).replace(/\|/g, "/"));
     }
+  }
+
+  /* Breakdowns of the matches not cached yet, fetched in the background a few at a time (each is
+     ~1.4 MB), so the totals below cover more matches every session. Answers at once with
+     "prefetch:<q>:<missing>:<cached>". */
+  var PREFETCH_MAX = 15, PREFETCH_GAP = 2000, prefetching = false;
+  function prefetch(q, vanya, damir, list) {
+    if (!/^[0-9]+$/.test(vanya) || !/^[0-9]+$/.test(damir) || !/^[0-9,]*$/.test(list)) { say("error:bad prefetch request"); return; }
+    var mids = list ? list.split(",") : [], missing = [];
+    for (var i = 0; i < mids.length; i++) {
+      var have = null;
+      try { have = localStorage.getItem(MATCH + mids[i]); } catch (e) { /* counts as missing */ }
+      if (!have) missing.push(mids[i]);
+    }
+    say("prefetch:" + q + ":" + missing.length + ":" + (mids.length - missing.length));
+    if (prefetching) return;
+    prefetching = true;
+    var todo = missing.reverse().slice(0, PREFETCH_MAX);   /* newest first */
+    (function next() {
+      if (!todo.length) { prefetching = false; return; }
+      var mid = todo.shift();
+      fetch(API_MATCH + mid + "/metadata").then(function (r) {
+        if (r.status === 429) todo = [];   /* rate limited: the rest waits for the next session */
+        return r.ok ? r.json() : null;
+      }).then(function (m) {
+        var out = m ? summarize(m, Number(vanya), Number(damir)) : null;
+        if (out) setKey(MATCH + mid, JSON.stringify(out).replace(/\|/g, "/"));
+      }).catch(function () { /* try again next session */ }).then(function () { setTimeout(next, PREFETCH_GAP); });
+    })();
+  }
+
+  /* Totals over every cached breakdown: lanes won at 9:00, roles, the game's MVP, accuracy, damage
+     share, the heroes that killed you most, comebacks and throws. */
+  function aggregate() {
+    function side() { return { n: 0, laneW: 0, laneN: 0, lane: 0, mvp1: 0, top3: 0, acc: 0, dmgS: 0, roles: {} }; }
+    var out = { n: 0, v: side(), d: side(), killers: [], comeback: 0, thrown: 0, stomp: 0, bigComeback: null };
+    var killers = {};
+    var keys = [];
+    try { for (var i = 0; i < localStorage.length; i++) if (localStorage.key(i).indexOf(MATCH) === 0) keys.push(localStorage.key(i)); } catch (e) { return out; }
+    for (var k = 0; k < keys.length; k++) {
+      var b = null;
+      try { b = JSON.parse(localStorage.getItem(keys[k])); } catch (e) { continue; }
+      if (!b || !b.p) continue;
+      out.n++;
+      var who = [["v", b.p.v], ["d", b.p.d]];
+      for (var w = 0; w < 2; w++) {
+        var s = out[who[w][0]], p = who[w][1];
+        if (!p) continue;
+        s.n++;
+        if (p.l9 && p.l9o) { s.laneN++; if (p.l9 > p.l9o) s.laneW++; s.lane += p.l9 - p.l9o; }
+        if (p.mvp === 1) s.mvp1++;
+        if (p.mvp && p.mvp <= 3) s.top3++;
+        s.acc += p.acc || 0;
+        s.dmgS += p.dmgS || 0;
+        var role = roleOf(p);
+        s.roles[role] = (s.roles[role] || 0) + 1;
+        if (p.killer) killers[p.killer] = (killers[p.killer] || 0) + (p.killerN || 0);
+      }
+      var min = 0, max = 0;
+      for (var j = 0; j < (b.lead || []).length; j++) { min = Math.min(min, b.lead[j]); max = Math.max(max, b.lead[j]); }
+      if (b.won && min <= -8000) {
+        out.comeback++;
+        if (!out.bigComeback || -min > out.bigComeback.v) out.bigComeback = { v: -min, mid: b.mid };
+      }
+      if (!b.won && max >= 8000) out.thrown++;
+      if (b.won && min > -3000) out.stomp++;
+    }
+    for (var h in killers) out.killers.push({ h: Number(h), n: killers[h] });
+    out.killers.sort(function (x, y) { return y.n - x.n; });
+    out.killers = out.killers.slice(0, 3);
+    return out;
+  }
+
+  /* the same rules as VD_Engine.matchRole in the mod */
+  function roleOf(p) {
+    if (p.nwR <= 2) return "carry";
+    if (p.takenS >= 20) return "frontline";
+    if (p.healS >= 30) return "healer";
+    if ((p.a || 0) >= 2 * Math.max(1, p.k || 0)) return "support";
+    return "fighter";
   }
 
   /* The breakdown of one match from api.deadlock-api.com (/v1/matches/<id>/metadata, ~1.4 MB),
