@@ -20,6 +20,7 @@
   var IMPORT_AT = KEY + "_import_at";   /* last import, unix seconds */
   var FLOOR = KEY + "_floor";           /* "start over" time: older matches are not imported again */
   var SKIP = KEY + "_skip";             /* times of matches removed by hand, comma separated */
+  var EXTRAS = KEY + "_extras";         /* each one's matches without the other this week (see importHistory) */
   var API = "https://api.deadlock-api.com/v1/players/";
   var IMPORT_EVERY = 600;
   var SAME = 900;                        /* an imported match within 15 min of a journal entry is that entry */
@@ -84,7 +85,8 @@
   function importHistory(q, vanya, damir, force) {
     if (!/^[0-9]+$/.test(vanya) || !/^[0-9]+$/.test(damir)) { say("error:bad account ids"); return; }
     var nowS = Math.floor(Date.now() / 1000);
-    if (!force && nowS - getNum(IMPORT_AT) < IMPORT_EVERY) { say("imported:" + q + ":0:" + (read() || "").length); return; }
+    var extras = function () { try { return localStorage.getItem(EXTRAS) || ""; } catch (e) { return ""; } };
+    if (!force && nowS - getNum(IMPORT_AT) < IMPORT_EVERY) { say("imported:" + q + ":0:" + (read() || "").length + ":0:" + extras()); return; }
     function get(acc) {
       return fetch(API + acc + "/match-history").then(function (r) {
         if (!r.ok) throw new Error("http " + r.status);
@@ -135,8 +137,24 @@
         v = list.join(";");
         if (!write(v)) return;
       }
+      /* Matches each played without the other in the last week, and how many of those were Street
+         Brawl (game_mode 4): "v.<week>.<brawl>-d.<week>.<brawl>". */
+      var vm = {};
+      for (var x = 0; x < va.length; x++) vm[va[x].match_id] = true;
+      function solo(list, partner, tag) {
+        var week = 0, brawl = 0;
+        for (var y = 0; y < list.length; y++) {
+          var m = list[y];
+          if (partner[m.match_id] || nowS - (m.start_time || 0) > 7 * 86400) continue;
+          week++;
+          if (m.game_mode === 4) brawl++;
+        }
+        return tag + "." + week + "." + brawl;
+      }
+      var ex = solo(va, other, "v") + "-" + solo(dm, vm, "d");
+      setKey(EXTRAS, ex);
       setKey(IMPORT_AT, String(nowS));
-      say("imported:" + q + ":" + added + ":" + v.length + ":" + upgraded);
+      say("imported:" + q + ":" + added + ":" + v.length + ":" + upgraded + ":" + ex);
     }).catch(function (e) {
       say("error:import " + String((e && e.message) || e).replace(/[^a-zA-Z0-9 ]/g, "").slice(0, 40));
     });
