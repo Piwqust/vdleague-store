@@ -22,6 +22,8 @@
   var SKIP = KEY + "_skip";             /* times of matches removed by hand, comma separated */
   var EXTRAS = KEY + "_extras";         /* each one's matches without the other this week (see importHistory) */
   var API = "https://api.deadlock-api.com/v1/players/";
+  var API_MATCH = "https://api.deadlock-api.com/v1/matches/";
+  var MATCH = KEY + "_m_";              /* one match breakdown per key (see matchInfo) */
   var IMPORT_EVERY = 600;
   var SAME = 900;                        /* an imported match within 15 min of a journal entry is that entry */
   var CHUNK = 3000;
@@ -77,7 +79,104 @@
       say("reset:" + q);
     } else if (op === "import") {
       importHistory(q, p[2] || "", p[3] || "", p[4] === "force");
+    } else if (op === "match") {
+      matchInfo(q, p[2] || "", p[3] || "", p[4] || "");
     }
+  }
+
+  /* The breakdown of one match from api.deadlock-api.com (/v1/matches/<id>/metadata, ~1.4 MB),
+     boiled down to what the hub draws, cached here per match. Answers "match:<q>:<json>". */
+  function matchInfo(q, mid, vanya, damir) {
+    if (!/^[0-9]+$/.test(mid) || !/^[0-9]+$/.test(vanya) || !/^[0-9]+$/.test(damir)) { say("error:bad match request"); return; }
+    var key = MATCH + mid;
+    var cached = null;
+    try { cached = localStorage.getItem(key); } catch (e) { /* fetch it again */ }
+    if (cached) { say("match:" + q + ":" + cached); return; }
+    fetch(API_MATCH + mid + "/metadata").then(function (r) {
+      if (!r.ok) throw new Error("http " + r.status);
+      return r.json();
+    }).then(function (m) {
+      var out = summarize(m, Number(vanya), Number(damir));
+      if (!out) { say("error:match not found"); return; }
+      var text = JSON.stringify(out).replace(/\|/g, "/");
+      setKey(key, text);
+      say("match:" + q + ":" + text);
+    }).catch(function (e) {
+      say("error:match " + String((e && e.message) || e).replace(/[^a-zA-Z0-9 ]/g, "").slice(0, 40));
+    });
+  }
+
+  function summarize(m, vanya, damir) {
+    var info = m && m.match_info;
+    if (!info || !info.players) return null;
+    var ps = info.players, me = null, mate = null;
+    for (var i = 0; i < ps.length; i++) {
+      if (ps[i].account_id === vanya) me = ps[i];
+      if (ps[i].account_id === damir) mate = ps[i];
+    }
+    if (!me) return null;
+    var team = me.team;
+    function stats(pl) { return pl && pl.stats ? pl.stats : []; }
+    function last(pl) { var s = stats(pl); return s.length ? s[s.length - 1] : {}; }
+    function at(pl, t) {
+      var s = stats(pl), best = null;
+      for (var k = 0; k < s.length; k++) if (s[k].time_stamp_s <= t) best = s[k];
+      return best || {};
+    }
+    var times = stats(me).map(function (s) { return s.time_stamp_s; });
+    var lead = times.map(function (t) {
+      var sum = 0;
+      for (var k = 0; k < ps.length; k++) sum += (ps[k].team === team ? 1 : -1) * (at(ps[k], t).net_worth || 0);
+      return Math.round(sum);
+    });
+    function total(field, ours) {
+      var sum = 0;
+      for (var k = 0; k < ps.length; k++) if ((ps[k].team === team) === ours) sum += last(ps[k])[field] || 0;
+      return sum;
+    }
+    function rank(pl, field) {
+      var v = last(pl)[field] || 0, r = 1;
+      for (var k = 0; k < ps.length; k++) if ((last(ps[k])[field] || 0) > v) r++;
+      return r;
+    }
+    var teamDmg = total("player_damage", true) || 1, teamHeal = total("player_healing", true) || 1;
+    var teamTaken = total("player_damage_taken", true) || 1, teamNw = total("net_worth", true) || 1;
+    function one(pl) {
+      if (!pl) return null;
+      var l = last(pl);
+      var hit = l.shots_hit || 0, miss = l.shots_missed || 0;
+      /* the lane at 9:00: this player's souls against the average of the enemies in the same lane */
+      var nine = at(pl, 540).net_worth || 0, opp = 0, n = 0;
+      for (var k = 0; k < ps.length; k++) {
+        if (ps[k].team !== team && ps[k].assigned_lane === pl.assigned_lane) { opp += at(ps[k], 540).net_worth || 0; n++; }
+      }
+      var killers = {}, top = null;
+      var dd = pl.death_details || [];
+      for (var d = 0; d < dd.length; d++) {
+        var slot = dd[d].killer_player_slot;
+        killers[slot] = (killers[slot] || 0) + 1;
+        if (top === null || killers[slot] > killers[top]) top = slot;
+      }
+      var killerHero = 0;
+      for (var s = 0; s < ps.length; s++) if (ps[s].player_slot === top) killerHero = ps[s].hero_id;
+      return {
+        h: pl.hero_id, k: pl.kills, d: pl.deaths, a: pl.assists, nw: pl.net_worth, lh: pl.last_hits, dn: pl.denies,
+        dmg: l.player_damage || 0, heal: l.player_healing || 0, taken: l.player_damage_taken || 0,
+        acc: hit + miss ? Math.round(100 * hit / (hit + miss)) : 0, mvp: pl.mvp_rank || 0,
+        dmgS: Math.round(100 * (l.player_damage || 0) / teamDmg), healS: Math.round(100 * (l.player_healing || 0) / teamHeal),
+        takenS: Math.round(100 * (l.player_damage_taken || 0) / teamTaken), nwS: Math.round(100 * (pl.net_worth || 0) / teamNw),
+        dmgR: rank(pl, "player_damage"), nwR: rank(pl, "net_worth"), healR: rank(pl, "player_healing"),
+        lane: pl.assigned_lane, l9: nine, l9o: n ? Math.round(opp / n) : 0,
+        killer: killerHero, killerN: top === null ? 0 : killers[top]
+      };
+    }
+    var enemies = [], allies = [], best = null;
+    for (var e = 0; e < ps.length; e++) {
+      if (ps[e] !== me && ps[e] !== mate) (ps[e].team === team ? allies : enemies).push(ps[e].hero_id);
+      if (ps[e].mvp_rank === 1) best = { h: ps[e].hero_id, ours: ps[e].team === team };
+    }
+    return { v: 1, mid: info.match_id, dur: info.duration_s, won: info.winning_team === team ? 1 : 0, t: times, lead: lead,
+      p: { v: one(me), d: one(mate) }, en: enemies, al: allies, best: best };
   }
 
   // Adds the matches both accounts played on the same team (normal mode) that the journal lacks.
