@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VDS1:boot</title>
+</head>
+<body>
+<script>
+// Citadel Cup journal store. Deadlock's hidden CitadelHTMLPanel loads this page so the mod can keep
+// its journal of matches in this browser's localStorage. Nothing is sent anywhere: the page has no
+// network code. Protocol: see src/panorama/scripts/vd_league/vd_store.js.
+(function () {
+  "use strict";
+  // The mod may also run this script inside another page (VD_CONFIG.storeScript): once per page.
+  if (window.__vdStore) return;
+  window.__vdStore = true;
+  var KEY = "vdleague_journal_v1";
+  var CHUNK = 3000;
+  var VALID = /^[0-9a-z.;]*$/;
+
+  function say(msg) {
+    document.title = "VDS1:" + msg + "|" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  }
+  function read() {
+    try { return localStorage.getItem(KEY) || ""; } catch (e) { say("error:read"); return null; }
+  }
+  function write(v) {
+    try { localStorage.setItem(KEY, v); return true; } catch (e) { say("error:write"); return false; }
+  }
+  function handle(raw) {
+    if (typeof raw !== "string") raw = location.hash ? location.hash.slice(1) : "";
+    if (!raw) return;
+    var p = raw.split(":");
+    var op = p[0], q = p[1] || "0";
+    var v = read();
+    if (v === null) return;
+    if (op === "get") {
+      var i = parseInt(p[2] || "0", 10) || 0;
+      var n = Math.ceil(v.length / CHUNK);
+      say("chunk:" + q + ":" + i + ":" + n + ":" + v.slice(i * CHUNK, (i + 1) * CHUNK));
+    } else if (op === "add") {
+      var entry = p.slice(2).join(":");
+      if (!entry || !VALID.test(entry) || entry.indexOf(";") >= 0) { say("error:bad entry"); return; }
+      var t = entry.split(".")[0] + ".";
+      if ((";" + v).indexOf(";" + t) < 0) {
+        v = v ? v + ";" + entry : entry;
+        if (!write(v)) return;
+      }
+      say("added:" + q + ":" + v.length);
+    } else if (op === "pop") {
+      var cut = v.lastIndexOf(";");
+      v = cut >= 0 ? v.slice(0, cut) : "";
+      if (!write(v)) return;
+      say("popped:" + q + ":" + v.length);
+    } else if (op === "reset") {
+      if (v && !write("")) return;
+      try { localStorage.setItem(KEY + "_backup_" + Date.now(), v); } catch (e) { /* the reset itself worked */ }
+      say("reset:" + q);
+    }
+  }
+  window.addEventListener("hashchange", function () { handle(); });
+  /* Run inside another page, the mod calls this through javascript: URLs, which do not reload it. */
+  window.__vdStoreDo = handle;
+  var v = read();
+  if (v !== null) say("ready:" + v.length);
+  if (location.hash) handle();
+})();
+</script>
+</body>
+</html>
