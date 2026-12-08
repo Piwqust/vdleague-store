@@ -90,7 +90,7 @@
       var text = null;
       try { text = JSON.stringify(JSON.parse(decodeURIComponent(p.slice(2).join(":")))); } catch (e) { say("error:bad settings"); return; }
       text = text.replace(/\|/g, "/");
-      if (text.length > 4000) { say("error:settings too long"); return; }
+      if (text.length > 3000) { say("error:settings too long"); return; }
       setKey(SETTINGS, text);
       say("settings:" + q + ":" + text);
     } else if (op === "prefetch") {
