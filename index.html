@@ -102,7 +102,7 @@
       var other = {};
       var dm = res[1] || [];
       for (var i = 0; i < dm.length; i++) other[dm[i].match_id] = dm[i];
-      var added = 0;
+      var added = 0, upgraded = 0;
       var va = res[0] || [];
       for (var j = 0; j < va.length; j++) {
         var a = va[j];
@@ -110,25 +110,33 @@
         if (!b || a.player_team !== b.player_team || a.game_mode !== 1) continue;
         var t = (a.start_time || 0) + (a.match_duration_s || 0);
         if (!t || t < floor) continue;
-        var known = false;
-        for (var k = 0; k < times.length && !known; k++) if (Math.abs(times[k] - t) < SAME) known = true;
-        for (var s = 0; s < skip.length && !known; s++) if (Math.abs(skip[s] - t) < SAME) known = true;
-        if (known) continue;
+        var skipped = false;
+        for (var s = 0; s < skip.length && !skipped; s++) if (Math.abs(skip[s] - t) < SAME) skipped = true;
+        if (skipped) continue;
         var won = a.match_result === a.player_team ? "1" : "0";
+        /* fields as in vd_engine.js FIELDS: t w h1 k1 d1 a1 h2 k2 d2 a2 s dur s2 lh1 lh2 mid */
         var entry = [t.toString(36), won, num(a.hero_id), num(a.player_kills), num(a.player_deaths), num(a.player_assists),
-          num(b.hero_id), num(b.player_kills), num(b.player_deaths), num(b.player_assists), num(a.net_worth)].join(".");
+          num(b.hero_id), num(b.player_kills), num(b.player_deaths), num(b.player_assists), num(a.net_worth),
+          num(a.match_duration_s), num(b.net_worth), num(a.last_hits), num(b.last_hits), num(a.match_id)].join(".");
         if (!VALID.test(entry)) continue;
+        var at = -1;
+        for (var k = 0; k < times.length && at < 0; k++) if (Math.abs(times[k] - t) < SAME) at = k;
+        if (at >= 0) {
+          /* the same match, recorded by the mod or by an older import: fill in what it lacks */
+          if (list[at].split(".").length < 16) { list[at] = entry; times[at] = t; upgraded++; }
+          continue;
+        }
         list.push(entry);
         times.push(t);
         added++;
       }
-      if (added) {
+      if (added || upgraded) {
         list.sort(function (x, y) { return timeOf(x) - timeOf(y); });
         v = list.join(";");
         if (!write(v)) return;
       }
       setKey(IMPORT_AT, String(nowS));
-      say("imported:" + q + ":" + added + ":" + v.length);
+      say("imported:" + q + ":" + added + ":" + v.length + ":" + upgraded);
     }).catch(function (e) {
       say("error:import " + String((e && e.message) || e).replace(/[^a-zA-Z0-9 ]/g, "").slice(0, 40));
     });
