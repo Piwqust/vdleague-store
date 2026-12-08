@@ -24,6 +24,8 @@
   var API = "https://api.deadlock-api.com/v1/players/";
   var API_MATCH = "https://api.deadlock-api.com/v1/matches/";
   var MATCH = KEY + "_m_";              /* one match breakdown per key (see matchInfo) */
+  var SETTINGS = KEY + "_settings";     /* the hub's control panel: team name, seed, goals, predictions */
+  function readSettings() { try { return localStorage.getItem(SETTINGS) || "{}"; } catch (e) { return "{}"; } }
   var IMPORT_EVERY = 600;
   var SAME = 900;                        /* an imported match within 15 min of a journal entry is that entry */
   var CHUNK = 3000;
@@ -81,6 +83,16 @@
       importHistory(q, p[2] || "", p[3] || "", p[4] === "force");
     } else if (op === "match") {
       matchInfo(q, p[2] || "", p[3] || "", p[4] || "");
+    } else if (op === "settings") {
+      say("settings:" + q + ":" + readSettings());
+    } else if (op === "setsettings") {
+      /* the hub's control panel: one JSON object, URI-encoded so the hash keeps it whole */
+      var text = null;
+      try { text = JSON.stringify(JSON.parse(decodeURIComponent(p.slice(2).join(":")))); } catch (e) { say("error:bad settings"); return; }
+      text = text.replace(/\|/g, "/");
+      if (text.length > 4000) { say("error:settings too long"); return; }
+      setKey(SETTINGS, text);
+      say("settings:" + q + ":" + text);
     } else if (op === "prefetch") {
       prefetch(q, p[2] || "", p[3] || "", p[4] || "");
     } else if (op === "aggregate") {
