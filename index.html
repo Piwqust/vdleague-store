@@ -7,16 +7,28 @@
 <body>
 <script>
 // Citadel Cup journal store. Deadlock's hidden CitadelHTMLPanel loads this page so the mod can keep
-// its journal of matches in this browser's localStorage. Nothing is sent anywhere: the page has no
-// network code. Protocol: see src/panorama/scripts/vd_league/vd_store.js.
+// its journal of matches in this browser's localStorage. The one network call: "import" reads the
+// two players' public match history from api.deadlock-api.com (by Steam account id) and adds the
+// matches they played together. Nothing is ever sent anywhere else. Protocol: see
+// src/panorama/scripts/vd_league/vd_store.js.
 (function () {
   "use strict";
-  // The mod may also run this script inside another page (VD_CONFIG.storeScript): once per page.
+  // The mod may also run this script inside another page (VD_CONFIG.storeScriptHex): once per page.
   if (window.__vdStore) return;
   window.__vdStore = true;
   var KEY = "vdleague_journal_v1";
+  var IMPORT_AT = KEY + "_import_at";   /* last import, unix seconds */
+  var FLOOR = KEY + "_floor";           /* "start over" time: older matches are not imported again */
+  var SKIP = KEY + "_skip";             /* times of matches removed by hand, comma separated */
+  var API = "https://api.deadlock-api.com/v1/players/";
+  var IMPORT_EVERY = 600;
+  var SAME = 900;                        /* an imported match within 15 min of a journal entry is that entry */
   var CHUNK = 3000;
   var VALID = /^[0-9a-z.;]*$/;
+  function getNum(k) { try { return parseInt(localStorage.getItem(k) || "0", 10) || 0; } catch (e) { return 0; } }
+  function setKey(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* not fatal */ } }
+  function timeOf(entry) { return parseInt(entry.split(".")[0], 36) || 0; }
+  function num(x) { return x === undefined || x === null || isNaN(Number(x)) ? "" : String(Math.max(0, Math.floor(Number(x)))); }
 
   function say(msg) {
     document.title = "VDS1:" + msg + "|" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -49,14 +61,77 @@
       say("added:" + q + ":" + v.length);
     } else if (op === "pop") {
       var cut = v.lastIndexOf(";");
+      var gone = cut >= 0 ? v.slice(cut + 1) : v;
       v = cut >= 0 ? v.slice(0, cut) : "";
       if (!write(v)) return;
+      if (gone) {
+        var skip = (function () { try { return localStorage.getItem(SKIP) || ""; } catch (e) { return ""; } })();
+        setKey(SKIP, (skip ? skip + "," : "") + timeOf(gone));
+      }
       say("popped:" + q + ":" + v.length);
     } else if (op === "reset") {
       if (v && !write("")) return;
       try { localStorage.setItem(KEY + "_backup_" + Date.now(), v); } catch (e) { /* the reset itself worked */ }
+      setKey(FLOOR, String(Math.floor(Date.now() / 1000)));
       say("reset:" + q);
+    } else if (op === "import") {
+      importHistory(q, p[2] || "", p[3] || "", p[4] === "force");
     }
+  }
+
+  // Adds the matches both accounts played on the same team (normal mode) that the journal lacks.
+  // p: vanya's and damir's 32-bit account ids. Answers "imported:<q>:<added>:<len>".
+  function importHistory(q, vanya, damir, force) {
+    if (!/^[0-9]+$/.test(vanya) || !/^[0-9]+$/.test(damir)) { say("error:bad account ids"); return; }
+    var nowS = Math.floor(Date.now() / 1000);
+    if (!force && nowS - getNum(IMPORT_AT) < IMPORT_EVERY) { say("imported:" + q + ":0:" + (read() || "").length); return; }
+    function get(acc) {
+      return fetch(API + acc + "/match-history").then(function (r) {
+        if (!r.ok) throw new Error("http " + r.status);
+        return r.json();
+      });
+    }
+    Promise.all([get(vanya), get(damir)]).then(function (res) {
+      var v = read();
+      if (v === null) return;
+      var list = v ? v.split(";") : [];
+      var times = list.map(timeOf);
+      var floor = getNum(FLOOR);
+      var skip = (function () { try { return localStorage.getItem(SKIP) || ""; } catch (e) { return ""; } })();
+      skip = skip ? skip.split(",").map(function (s) { return parseInt(s, 10) || 0; }) : [];
+      var other = {};
+      var dm = res[1] || [];
+      for (var i = 0; i < dm.length; i++) other[dm[i].match_id] = dm[i];
+      var added = 0;
+      var va = res[0] || [];
+      for (var j = 0; j < va.length; j++) {
+        var a = va[j];
+        var b = other[a.match_id];
+        if (!b || a.player_team !== b.player_team || a.game_mode !== 1) continue;
+        var t = (a.start_time || 0) + (a.match_duration_s || 0);
+        if (!t || t < floor) continue;
+        var known = false;
+        for (var k = 0; k < times.length && !known; k++) if (Math.abs(times[k] - t) < SAME) known = true;
+        for (var s = 0; s < skip.length && !known; s++) if (Math.abs(skip[s] - t) < SAME) known = true;
+        if (known) continue;
+        var won = a.match_result === a.player_team ? "1" : "0";
+        var entry = [t.toString(36), won, num(a.hero_id), num(a.player_kills), num(a.player_deaths), num(a.player_assists),
+          num(b.hero_id), num(b.player_kills), num(b.player_deaths), num(b.player_assists), num(a.net_worth)].join(".");
+        if (!VALID.test(entry)) continue;
+        list.push(entry);
+        times.push(t);
+        added++;
+      }
+      if (added) {
+        list.sort(function (x, y) { return timeOf(x) - timeOf(y); });
+        v = list.join(";");
+        if (!write(v)) return;
+      }
+      setKey(IMPORT_AT, String(nowS));
+      say("imported:" + q + ":" + added + ":" + v.length);
+    }).catch(function (e) {
+      say("error:import " + String((e && e.message) || e).replace(/[^a-zA-Z0-9 ]/g, "").slice(0, 40));
+    });
   }
   window.addEventListener("hashchange", function () { handle(); });
   /* Run inside another page, the mod calls this through javascript: URLs, which do not reload it. */
