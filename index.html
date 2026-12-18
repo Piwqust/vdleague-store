@@ -288,6 +288,11 @@
         return r.json();
       });
     }
+    function badge(acc) {
+      return fetch(API + acc + "/rank").then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (r) { return r && typeof r.badge === "number" ? "." + Math.max(0, Math.floor(r.badge)) : ""; })
+        .catch(function () { return ""; });
+    }
     Promise.all([get(vanya), get(damir)]).then(function (res) {
       var v = read();
       if (v === null) return;
@@ -346,10 +351,13 @@
         }
         return tag + "." + week + "." + brawl;
       }
-      var ex = solo(va, other, "v") + "-" + solo(dm, vm, "d");
-      setKey(EXTRAS, ex);
-      setKey(IMPORT_AT, String(nowS));
-      say("imported:" + q + ":" + added + ":" + v.length + ":" + upgraded + ":" + ex);
+      /* then each one's real rank in the game (the badge: 43 is Arcanist III), if the API knows it: a third number */
+      return Promise.all([badge(vanya), badge(damir)]).then(function (b) {
+        var ex = solo(va, other, "v") + b[0] + "-" + solo(dm, vm, "d") + b[1];
+        setKey(EXTRAS, ex);
+        setKey(IMPORT_AT, String(nowS));
+        say("imported:" + q + ":" + added + ":" + v.length + ":" + upgraded + ":" + ex);
+      });
     }).catch(function (e) {
       say("error:import " + String((e && e.message) || e).replace(/[^a-zA-Z0-9 ]/g, "").slice(0, 40));
     });
