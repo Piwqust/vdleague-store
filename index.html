@@ -27,6 +27,14 @@
   var SETTINGS = KEY + "_settings";     /* the hub's control panel: team name, seed, goals, predictions */
   function readSettings() { try { return localStorage.getItem(SETTINGS) || "{}"; } catch (e) { return "{}"; } }
   var IMPORT_EVERY = 600;
+  var NONE = KEY + "_n_";               /* a match the API has no breakdown of: when it said so */
+  var NONE_DAYS = 14;
+  var RECORDS = 12;                      /* the newest matches carry the coach's numbers (habits) */
+  /* The vitality items by price, as match records number them. */
+  var DISPEL = 3731635960;             /* upgrade_reduce_debuff_duration; 3270001687 is upgrade_warp_stone */
+  /* gen_items.py: */
+  var GREEN = {"800":[1437614329,1672893796,1710079648,1868703531,2102154635,2238059955,2278225876,2829638276,3399065363,3633614685,4139877411,4204808176],"1600":[112198670,499683006,805079544,857669956,876563814,1047818222,1235347618,1644605047,2059712766,2350313356,2414127321,2447176615,2566692615,2603935618,2970038317,3074274290,3361075077,3850116880,3970837787,4278293532],"3200":[334300056,350509971,463867210,600033864,732324797,743563447,865958998,1162400897,1252627263,1378931225,1409190604,1414025773,1804594021,2163598980,2397995982,2956256701,3140772621,3254119279,3270001687,3585132399,3731635960],"6400":[380694629,865846625,1055679805,1084122747,1234648014,1250307611,1282141666,1371725689,1427630806,1662311306,1797283378,2037039379,2407781327,2606535388,2820116164,3028234315,3357231760,3361811174,3491236900,4064595550,4100490041,4134140617]};
+  /* gen_items.py end */
   var SAME = 900;                        /* an imported match within 15 min of a journal entry is that entry */
   var CHUNK = 3000;
   var VALID = /^[0-9a-z.;]*$/;
@@ -106,11 +114,15 @@
   var PREFETCH_MAX = 15, PREFETCH_GAP = 2000, prefetching = false;
   function prefetch(q, vanya, damir, list) {
     if (!/^[0-9]+$/.test(vanya) || !/^[0-9]+$/.test(damir) || !/^[0-9,]*$/.test(list)) { say("error:bad prefetch request"); return; }
-    var mids = list ? list.split(",") : [], missing = [];
+    /* oldest first; one the API has none of is not asked for again for two weeks, so it does not take the
+       place of an older one every session; the newest are fetched again when they lack the coach's numbers */
+    var mids = list ? list.split(",") : [], missing = [], nowS = Math.floor(Date.now() / 1000);
     for (var i = 0; i < mids.length; i++) {
       var have = null;
       try { have = localStorage.getItem(MATCH + mids[i]); } catch (e) { /* counts as missing */ }
-      if (!have) missing.push(mids[i]);
+      if (have && (i < mids.length - RECORDS || have.indexOf('"v":1,') < 0)) continue;
+      if (nowS - getNum(NONE + mids[i]) < NONE_DAYS * 86400) continue;
+      missing.push(mids[i]);
     }
     say("prefetch:" + q + ":" + missing.length + ":" + (mids.length - missing.length));
     if (prefetching) return;
@@ -121,6 +133,7 @@
       var mid = todo.shift();
       fetch(API_MATCH + mid + "/metadata").then(function (r) {
         if (r.status === 429) todo = [];   /* rate limited: the rest waits for the next session */
+        if (r.status === 404) setKey(NONE + mid, String(Math.floor(Date.now() / 1000)));
         return r.ok ? r.json() : null;
       }).then(function (m) {
         var out = m ? summarize(m, Number(vanya), Number(damir)) : null;
@@ -134,7 +147,7 @@
   function aggregate() {
     function side() { return { n: 0, laneW: 0, laneN: 0, lane: 0, mvp1: 0, top3: 0, acc: 0, dmgS: 0, roles: {} }; }
     var out = { n: 0, v: side(), d: side(), killers: [], comeback: 0, thrown: 0, stomp: 0, bigComeback: null };
-    var killers = {};
+    var killers = {}, records = { v: [], d: [] };
     var keys = [];
     try { for (var i = 0; i < localStorage.length; i++) if (localStorage.key(i).indexOf(MATCH) === 0) keys.push(localStorage.key(i)); } catch (e) { return out; }
     for (var k = 0; k < keys.length; k++) {
@@ -152,6 +165,7 @@
         if (p.mvp && p.mvp <= 3) s.top3++;
         s.acc += p.acc || 0;
         s.dmgS += p.dmgS || 0;
+        if (p.x) records[who[w][0]].push([b.mid, p.h].concat(p.x));
         var role = roleOf(p);
         s.roles[role] = (s.roles[role] || 0) + 1;
         if (p.killer) killers[p.killer] = (killers[p.killer] || 0) + (p.killerN || 0);
@@ -168,6 +182,12 @@
     for (var h in killers) out.killers.push({ h: Number(h), n: killers[h] });
     out.killers.sort(function (x, y) { return y.n - x.n; });
     out.killers = out.killers.slice(0, 3);
+    /* the coach's numbers of the newest matches, oldest first: "<match>.<hero>.<habits>;..." */
+    out.rec = {};
+    for (var side1 in records) {
+      records[side1].sort(function (x, y) { return x[0] - y[0]; });
+      out.rec[side1] = records[side1].slice(-RECORDS).map(function (r) { return r.join("."); }).join(";");
+    }
     return out;
   }
 
@@ -200,6 +220,65 @@
     }).catch(function (e) {
       say("error:match " + String((e && e.message) || e).replace(/[^a-zA-Z0-9 ]/g, "").slice(0, 40));
     });
+  }
+
+  /* The numbers of the coach's plan (vd_coach.js) as the record of the match has them, -1 where it cannot say:
+     [parries that worked, parries pressed, % of the lane time faster than 9 m/s, % of it under half health, deaths before
+     10:00, % of 10:00-20:00 beyond the middle of the map, damage to buildings by 20:00, souls at 12:00, souls in
+     vitality at 15:00, second of the first Warp Stone, of the first Dispel Magic]. The same rules as habits() in
+     tools/coach_data.py, whose numbers the plan compares with. */
+  function habits(info, pl) {
+    var out = [-1, -1, -1, -1, 0, -1, -1, -1, -1, -1, -1], k, s, dur = info.duration_s || 0;
+    var stats = pl.stats || [], names = {}, last = stats.length ? stats[stats.length - 1].custom_user_stats || [] : [];
+    var defs = info.custom_user_stats || [];
+    for (k = 0; k < defs.length; k++) names[defs[k].id] = defs[k].name;
+    if (last.length) {
+      var ok = 0, miss = 0;
+      for (k = 0; k < last.length; k++) {
+        if (names[last[k].id] === "Parry Success") ok = last[k].value;
+        if (names[last[k].id] === "Parry Miss") miss = last[k].value;
+      }
+      out[0] = ok;
+      out[1] = ok + miss;
+    }
+    var dd = pl.death_details || [];
+    for (k = 0; k < dd.length; k++) if (dd[k].game_time_s < 600) out[4]++;
+    for (k = 0; k < stats.length; k++) {
+      s = stats[k];
+      if (s.time_stamp_s === 1200) out[6] = Math.round(s.boss_damage || 0);
+      if (s.time_stamp_s === 720) out[7] = Math.round(s.net_worth || 0);
+    }
+    var cost = {}, it = pl.items || [], green = 0;
+    for (var c in GREEN) for (k = 0; k < GREEN[c].length; k++) cost[GREEN[c][k]] = Number(c);
+    for (k = 0; k < it.length; k++) {
+      s = it[k];
+      if (cost[s.item_id] && s.game_time_s <= 900 && !(s.sold_time_s && s.sold_time_s <= 900)) green += cost[s.item_id];
+      if (s.item_id === 3270001687 && (out[9] < 0 || s.game_time_s < out[9])) out[9] = s.game_time_s;
+      if (s.item_id === DISPEL && (out[10] < 0 || s.game_time_s < out[10])) out[10] = s.game_time_s;
+    }
+    if (dur >= 900) out[8] = green;
+    var paths = (info.match_paths || {}).paths || [], q = null;
+    for (k = 0; k < paths.length; k++) if (paths[k].player_slot === pl.player_slot) q = paths[k];
+    if (!q || !q.x_pos || (info.match_paths.interval_s || 1) !== 1) return out;
+    /* a teleport puts two more points in: without them the place in the list is the second of the match */
+    var px = [], py = [], hp = [], mt = q.move_type || [];
+    for (k = 0; k < q.x_pos.length; k++) {
+      if (mt[k] === 1) continue;
+      px.push(q.x_min + (q.x_max - q.x_min) * q.x_pos[k] / 16383);
+      py.push(q.y_min + (q.y_max - q.y_min) * q.y_pos[k] / 16383);
+      hp.push(q.health[k]);
+    }
+    var foot = 0, fast = 0, alive = 0, low = 0, mid = 0, far = 0;
+    for (k = 30; k < Math.min(600, px.length - 1); k++) {
+      if (hp[k] > 0) { alive++; if (hp[k] < 50) low++; }
+      var d = Math.sqrt((px[k + 1] - px[k]) * (px[k + 1] - px[k]) + (py[k + 1] - py[k]) * (py[k + 1] - py[k])) / 39.37;
+      if (hp[k] > 0 && d < 17) { foot++; if (d > 9) fast++; }
+    }
+    for (k = 600; k < Math.min(1200, px.length); k++) if (hp[k] > 0) { mid++; if (pl.team === 0 ? py[k] > 0 : py[k] < 0) far++; }
+    if (foot > 45) out[2] = Math.round(100 * fast / foot);
+    if (alive > 45) out[3] = Math.round(100 * low / alive);
+    if (mid > 45) out[5] = Math.round(100 * far / mid);
+    return out;
   }
 
   function summarize(m, vanya, damir) {
@@ -263,7 +342,7 @@
         takenS: Math.round(100 * (l.player_damage_taken || 0) / teamTaken), nwS: Math.round(100 * (pl.net_worth || 0) / teamNw),
         dmgR: rank(pl, "player_damage"), nwR: rank(pl, "net_worth"), healR: rank(pl, "player_healing"),
         lane: pl.assigned_lane, l9: nine, l9o: n ? Math.round(opp / n) : 0,
-        killer: killerHero, killerN: top === null ? 0 : killers[top]
+        killer: killerHero, killerN: top === null ? 0 : killers[top], x: habits(info, pl)
       };
     }
     var enemies = [], allies = [], best = null;
@@ -271,7 +350,7 @@
       if (ps[e] !== me && ps[e] !== mate) (ps[e].team === team ? allies : enemies).push(ps[e].hero_id);
       if (ps[e].mvp_rank === 1) best = { h: ps[e].hero_id, ours: ps[e].team === team };
     }
-    return { v: 1, mid: info.match_id, dur: info.duration_s, won: info.winning_team === team ? 1 : 0, t: times, lead: lead,
+    return { v: 2, mid: info.match_id, dur: info.duration_s, won: info.winning_team === team ? 1 : 0, t: times, lead: lead,
       p: { v: one(me), d: one(mate) }, en: enemies, al: allies, best: best };
   }
 
